@@ -139,7 +139,7 @@ resource "google_redis_instance" "main" {
   name                    = "${var.deployment_name}-cache"
   display_name            = "${var.deployment_name}-cache"
   project                 = var.project_id
-  redis_version           = "REDIS_6_X"
+  redis_version           = "REDIS_7_2"
   region                  = var.region
   reserved_ip_range       = "10.137.125.88/29"
   tier                    = "BASIC"
@@ -154,7 +154,7 @@ resource "random_id" "id" {
 # Handle Database
 resource "google_sql_database_instance" "main" {
   name             = "${var.deployment_name}-db-${random_id.id.hex}"
-  database_version = (var.database_type == "mysql" ? "MYSQL_8_0" : "POSTGRES_14")
+  database_version = (var.database_type == "mysql" ? "MYSQL_8_0" : "POSTGRES_18")
   region           = var.region
   project          = var.project_id
 
