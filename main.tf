@@ -22,21 +22,21 @@ locals {
   api_image = (var.database_type == "mysql" ? "gcr.io/sic-container-repo/todo-api" : "gcr.io/sic-container-repo/todo-api-postgres:latest")
   fe_image  = "gcr.io/sic-container-repo/todo-fe"
 
+  db_username = "todo_user"
+
   api_env_vars_postgresql = {
     redis_host = google_redis_instance.main.host
     db_host    = google_compute_address.sql_psc.address
-    db_user    = google_service_account.runsa.email
+    db_user    = local.db_username
     db_conn    = google_sql_database_instance.main.connection_name
     db_name    = "todo"
     redis_port = "6379"
   }
 
-  mysql_username = "todo_user"
-
   api_env_vars_mysql = {
     REDISHOST = google_redis_instance.main.host
     todo_host = google_compute_address.sql_psc.address
-    todo_user = local.mysql_username
+    todo_user = local.db_username
     todo_name = "todo"
     REDISPORT = "6379"
   }
@@ -176,28 +176,18 @@ resource "google_sql_database_instance" "main" {
     location_preference {
       zone = var.zone
     }
-    dynamic "database_flags" {
-      for_each = var.database_type == "postgresql" ? [1] : []
-      content {
-        name  = "cloudsql.iam_authentication"
-        value = "on"
-      }
-    }
   }
   deletion_protection = false
 }
 
-
-resource "random_password" "mysql_password" {
-  count   = var.database_type == "mysql" ? 1 : 0
+resource "random_password" "db_password" {
   length  = 24
   special = false
 }
 
-resource "google_secret_manager_secret" "mysql_password" {
-  count     = var.database_type == "mysql" ? 1 : 0
+resource "google_secret_manager_secret" "db_password" {
   project   = var.project_id
-  secret_id = "${var.deployment_name}-mysql-password-${random_id.id.hex}"
+  secret_id = "${var.deployment_name}-db-password-${random_id.id.hex}"
   labels    = var.labels
 
   replication {
@@ -207,16 +197,14 @@ resource "google_secret_manager_secret" "mysql_password" {
   depends_on = [module.project-services]
 }
 
-resource "google_secret_manager_secret_version" "mysql_password" {
-  count       = var.database_type == "mysql" ? 1 : 0
-  secret      = google_secret_manager_secret.mysql_password[0].id
-  secret_data = random_password.mysql_password[0].result
+resource "google_secret_manager_secret_version" "db_password" {
+  secret      = google_secret_manager_secret.db_password.id
+  secret_data = random_password.db_password.result
 }
 
-resource "google_secret_manager_secret_iam_member" "mysql_password_accessor" {
-  count     = var.database_type == "mysql" ? 1 : 0
+resource "google_secret_manager_secret_iam_member" "db_password_accessor" {
   project   = var.project_id
-  secret_id = google_secret_manager_secret.mysql_password[0].secret_id
+  secret_id = google_secret_manager_secret.db_password.secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.runsa.email}"
 }
@@ -225,9 +213,8 @@ resource "google_sql_user" "main" {
   project         = var.project_id
   instance        = google_sql_database_instance.main.name
   deletion_policy = "ABANDON"
-  name            = var.database_type == "postgresql" ? "${google_service_account.runsa.account_id}@${var.project_id}.iam" : local.mysql_username
-  type            = var.database_type == "postgresql" ? "CLOUD_IAM_SERVICE_ACCOUNT" : null
-  password        = one(random_password.mysql_password[*].result)
+  name            = local.db_username
+  password        = random_password.db_password.result
 }
 
 resource "google_sql_database" "database" {
@@ -255,15 +242,12 @@ resource "google_cloud_run_service" "api" {
             value = env.value
           }
         }
-        dynamic "env" {
-          for_each = var.database_type == "mysql" ? [1] : []
-          content {
-            name = "todo_pass"
-            value_from {
-              secret_key_ref {
-                name = google_secret_manager_secret.mysql_password[0].secret_id
-                key  = "latest"
-              }
+        env {
+          name = var.database_type == "postgresql" ? "db_pass" : "todo_pass"
+          value_from {
+            secret_key_ref {
+              name = google_secret_manager_secret.db_password.secret_id
+              key  = "latest"
             }
           }
         }
@@ -273,7 +257,6 @@ resource "google_cloud_run_service" "api" {
     metadata {
       annotations = {
         "autoscaling.knative.dev/maxScale"        = "8"
-        "run.googleapis.com/cloudsql-instances"   = google_sql_database_instance.main.connection_name
         "run.googleapis.com/client-name"          = "terraform"
         "run.googleapis.com/vpc-access-egress"    = "all"
         "run.googleapis.com/vpc-access-connector" = google_vpc_access_connector.main.id
@@ -295,8 +278,8 @@ resource "google_cloud_run_service" "api" {
     google_sql_database.database,
     google_compute_forwarding_rule.sql_psc,
     google_project_iam_member.allrun,
-    google_secret_manager_secret_version.mysql_password,
-    google_secret_manager_secret_iam_member.mysql_password_accessor,
+    google_secret_manager_secret_version.db_password,
+    google_secret_manager_secret_iam_member.db_password_accessor,
   ]
 }
 
