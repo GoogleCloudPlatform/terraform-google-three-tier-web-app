@@ -159,6 +159,7 @@ resource "google_sql_database_instance" "main" {
   project          = var.project_id
 
   settings {
+    edition               = "ENTERPRISE"
     tier                  = "db-g1-small"
     disk_autoresize       = true
     disk_autoresize_limit = 0
